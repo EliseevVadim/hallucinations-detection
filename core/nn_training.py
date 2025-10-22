@@ -4,6 +4,8 @@ from typing import Any, Union, Sequence, Optional, Callable, MutableMapping
 
 import numpy as np
 import torch
+from tqdm import tqdm
+
 import core.visualization as p
 
 from sklearn.model_selection import StratifiedKFold
@@ -41,11 +43,12 @@ def _positive_class_probabilities(y_score: np.ndarray) -> Optional[np.ndarray]:
 
 
 def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
-                         cv: StratifiedKFold, criterion: nn.Module, optimizer_class: type,
+                         cv, criterion: nn.Module, optimizer_class: type,
                          optimizer_params: dict,
                          preprocessor: Optional[Any] = None,
                          num_epochs: int = 10, batch_size: int = 32,
-                         device: Optional[str] = None,) -> ClassificationMetrics:
+                         device: Optional[str] = None,
+                         enable_plot: Optional[bool] = False) -> ClassificationMetrics:
     device = device or get_device()
 
     fit_times, accs, f1s, precs, recalls, aucs = [], [], [], [], [], []
@@ -67,47 +70,54 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
             X_test = fitted_preprocessor.transform(X_test)
 
         X_train_tensor = torch.tensor(X_train, dtype=torch.long).to(device)
-        y_train_tensor = torch.tensor(y_train, dtype=torch.long).view(-1, 1).to(device)
+        y_train_tensor = torch.tensor(y_train, dtype=torch.float32).view(-1, 1).to(device)
         X_test_tensor = torch.tensor(X_test, dtype=torch.long).to(device)
 
-        train_loader = DataLoader(TensorDataset(X_train_tensor, y_train_tensor),
-                                  batch_size=batch_size, shuffle=True)
+        train_loader = DataLoader(
+            TensorDataset(X_train_tensor, y_train_tensor),
+            batch_size=batch_size,
+            shuffle=True
+        )
 
-        fold_model = copy.deepcopy(model)
-        fold_model.to(device)
-
+        fold_model = copy.deepcopy(model).to(device)
         optimizer = optimizer_class(fold_model.parameters(), **optimizer_params)
 
         fold_model.train()
         start_fit = perf_counter()
 
-        for epoch in range(num_epochs):
-            total_loss = 0
+        for epoch in tqdm(range(num_epochs), desc=f"Training fold {fold_index + 1}", leave=True):
+            total_loss = 0.0
             for X_batch, y_batch in train_loader:
-                X_batch, y_batch = X_batch.to(device), y_batch.to(device)
-                optimizer.zero_grad()
-                y_pred = fold_model(X_batch)
-                loss = criterion(y_pred, y_batch)
+                X_batch, y_batch = X_batch.to(device), y_batch.float().to(device)
 
+                optimizer.zero_grad()
+                logits = fold_model(X_batch)
+                loss = criterion(logits, y_batch)
                 loss.backward()
                 optimizer.step()
 
                 total_loss += loss.item()
 
-            print(f"  Epoch {epoch + 1}/{num_epochs} - loss: {total_loss / len(train_loader):.4f}")
+            avg_loss = total_loss / len(train_loader)
+            tqdm.write(f"  Epoch {epoch + 1}/{num_epochs} | Loss: {avg_loss:.4f}")
 
         fit_times.append(perf_counter() - start_fit)
 
         fold_model.eval()
         with torch.no_grad():
-            y_score = fold_model(X_test_tensor.to(device)).detach().cpu().numpy().flatten()
-
-        y_probs = _positive_class_probabilities(y_score)
+            logits = fold_model(X_test_tensor)
+            y_score = torch.sigmoid(logits).cpu().numpy().flatten()
 
         y_pred = _labels_from_score(y_score, 0.5)
+        y_probs = _positive_class_probabilities(y_score)
 
-        fold_metrics = evaluate_classification(y_true=y_test, y_pred=y_pred, y_probs=y_probs,
-                                               model_name=f"fold_{fold_index + 1}", enable_plot=False)
+        fold_metrics = evaluate_classification(
+            y_true=y_test,
+            y_pred=y_pred,
+            y_probs=y_probs,
+            model_name=f"fold_{fold_index + 1}",
+            enable_plot=enable_plot
+        )
 
         accs.append(fold_metrics.accuracy)
         f1s.append(fold_metrics.f1_score)
@@ -121,10 +131,7 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
         })
 
         oof_pred[test_index] = y_pred
-        if y_probs is not None:
-            oof_probs[test_index] = y_probs
-        else:
-            has_probs = False
+        oof_probs[test_index] = y_probs if y_probs is not None else 0.0
 
     final_metrics = aggregate_classification_cv_metrics(
         accuracy=float(np.nanmean(accs)),

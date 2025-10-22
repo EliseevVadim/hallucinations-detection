@@ -274,7 +274,7 @@ def extract_feature_names_from_transformer(transformer: Any, step_name: str) -> 
 
 
 def _calculate_classification_metrics(y_true: Any, y_pred: Any, y_probs: Optional[Any] = None) -> ClassificationMetrics:
-    roc_auc_value = roc_auc_score(y_true, y_probs) if y_probs else None
+    roc_auc_value = roc_auc_score(y_true, y_probs) if y_probs is not None else None
     metrics = ClassificationMetrics(
         roc_auc=roc_auc_value,
         f1_score=f1_score(y_true, y_pred, average='macro', zero_division=0),

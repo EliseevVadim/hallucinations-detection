@@ -191,7 +191,7 @@ def plot_feature_importance_cv(pipeline: Any, model_name: str,
 def plot_classification_results(metrics: ClassificationMetrics, model_name: str = "Model") -> None:
     plt.figure(figsize=(15, 6))
 
-    if metrics.confusion_matrix:
+    if metrics.confusion_matrix is not None:
         plt.subplot(1, 2, 1)
         sns.heatmap(metrics.confusion_matrix, annot=True, fmt='d', cmap='Blues',
                     xticklabels=['Predicted Negative', 'Predicted Positive'],
@@ -200,7 +200,7 @@ def plot_classification_results(metrics: ClassificationMetrics, model_name: str 
         plt.xlabel('Predicted Label', fontsize=12)
         plt.ylabel('True Label', fontsize=12)
 
-    if metrics.roc_curve and metrics.roc_auc:
+    if metrics.roc_curve is not None and metrics.roc_auc is not None:
         plt.subplot(1, 2, 2)
         plt.plot(metrics.roc_curve.fpr, metrics.roc_curve.tpr, color='darkorange', lw=2,
                  label=f'ROC curve (AUC = {metrics.roc_auc:.2f})')
