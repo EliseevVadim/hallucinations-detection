@@ -24,6 +24,7 @@ def init_random_seed(seed):
 def free_memory():
     gc.collect()
     torch.cuda.empty_cache()
+    torch.mps.empty_cache()
 
 
 def divide_data(data: pd.DataFrame, target: str) -> tuple[pd.DataFrame, pd.Series]:

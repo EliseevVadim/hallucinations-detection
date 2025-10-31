@@ -16,7 +16,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from core.baseline_training import evaluate_classification, aggregate_classification_cv_metrics
 from core.training_results import ClassificationMetrics
-from core.utils import get_device
+from core.utils import get_device, free_memory
 
 
 def _safe_index(data: Any, indices: Union[Sequence[int], np.ndarray]) -> Any:
@@ -48,7 +48,8 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
                          preprocessor: Optional[Any] = None,
                          num_epochs: int = 10, batch_size: int = 32,
                          device: Optional[str] = None,
-                         enable_plot: Optional[bool] = False) -> ClassificationMetrics:
+                         enable_plot: Optional[bool] = False,
+                         model_name: Optional[str] = "PyTorch CV") -> ClassificationMetrics:
     device = device or get_device()
 
     fit_times, accs, f1s, precs, recalls, aucs = [], [], [], [], [], []
@@ -58,6 +59,9 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
     oof_pred = np.empty(n_samples, dtype=int)
     oof_probs = np.empty(n_samples, dtype=float)
     has_probs = True
+
+    X = np.array(X)
+    y = np.array(y)
 
     for fold_index, (train_index, test_index) in enumerate(cv.split(X, y)):
         print(f"\n🌀 Fold {fold_index + 1}/{cv.get_n_splits()}")
@@ -133,6 +137,9 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
         oof_pred[test_index] = y_pred
         oof_probs[test_index] = y_probs if y_probs is not None else 0.0
 
+        del X_train_tensor, y_train_tensor, X_test_tensor, train_loader, optimizer, logits, y_score
+        free_memory()
+
     final_metrics = aggregate_classification_cv_metrics(
         accuracy=float(np.nanmean(accs)),
         precision=float(np.nanmean(precs)),
@@ -140,7 +147,7 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
         f1_score_value=float(np.nanmean(f1s)),
         roc_auc=float(np.nanmean(aucs)),
         training_time=float(np.nansum(fit_times)),
-        name="PyTorch CV",
+        name=model_name,
         y_true=y,
         y_pred=oof_pred,
         y_probs=oof_probs if has_probs else None
@@ -150,3 +157,33 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
     p.plot_classification_results(final_metrics, model_name="PyTorch CV")
 
     return final_metrics
+
+
+@torch.no_grad()
+def predict_with_ensemble(ensemble, X, device, threshold=0.5, batch_size=128):
+    all_probs = []
+
+    for start in tqdm(range(0, len(X), batch_size), desc="Predicting ensemble"):
+        end = start + batch_size
+        X_batch_raw = X[start:end]
+
+        fold_probs = []
+
+        for estimator in ensemble:
+            preprocessor = estimator["preprocessor"]
+            model = estimator["model"]
+
+            X_batch = preprocessor.transform(X_batch_raw)
+
+            X_batch = torch.tensor(X_batch, dtype=torch.long, device=device)
+
+            model.eval()
+            probs = torch.sigmoid(model(X_batch)).detach().cpu().numpy().flatten()
+            fold_probs.append(probs)
+
+        mean_probs = np.mean(fold_probs, axis=0)
+        all_probs.append(mean_probs)
+
+    all_probs = np.concatenate(all_probs)
+    predictions = (all_probs >= threshold).astype(int)
+    return predictions, all_probs
