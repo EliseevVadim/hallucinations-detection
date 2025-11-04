@@ -4,6 +4,7 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 from sklearn.base import BaseEstimator, TransformerMixin
+from transformers import AutoTokenizer
 
 from core.nlp import compute_ngram_metrics
 
@@ -181,3 +182,23 @@ class SequenceVectorizer(BaseEstimator, TransformerMixin):
         if self.token_to_id_ is None:
             raise ValueError("Vectorizer must be fitted before getting vocabulary")
         return dict(self.token_to_id_)
+
+
+class BertVectorizer(BaseEstimator, TransformerMixin):
+    def __init__(self, model_name: str, max_length: Optional[int] = None):
+        self.tokenizer = AutoTokenizer.from_pretrained(model_name)
+        self.max_length = max_length
+        self.model_name = model_name
+
+    def fit(self, X: Any, y: Optional[Any] = None):
+        return self.transform(X)
+
+    def transform(self, texts: Any) -> np.ndarray:
+        encoded = self.tokenizer(
+            texts.tolist(),
+            padding="max_length",
+            truncation=True,
+            max_length=self.max_length,
+            return_tensors="np"
+        )
+        return encoded["input_ids"]

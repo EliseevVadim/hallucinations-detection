@@ -159,6 +159,91 @@ def cross_validate_model(model: nn.Module, X: np.ndarray, y: np.ndarray, *,
     return final_metrics
 
 
+def fine_tune_and_validate(model: nn.Module,
+                X, y,
+                *,
+                criterion: nn.Module,
+                optimizer_class: type,
+                optimizer_params: dict,
+                preprocessor=None,
+                num_epochs: int = 5,
+                batch_size: int = 32,
+                device: str | None = None,
+                enable_plot: bool = True,
+                model_name: str = "PyTorch Model"):
+
+    model = model.to(device)
+
+    X = preprocessor.transform(X)
+    y = np.array(y)
+
+    X_tensor = torch.tensor(X, dtype=torch.long).to(device)
+    y_tensor = torch.tensor(y, dtype=torch.float32).view(-1, 1).to(device)
+
+    train_loader = DataLoader(
+        TensorDataset(X_tensor, y_tensor),
+        batch_size=batch_size,
+        shuffle=True
+    )
+
+    optimizer = optimizer_class(model.parameters(), **optimizer_params)
+
+    fit_times = []
+    model.train()
+
+    start_fit = perf_counter()
+    for epoch in tqdm(range(num_epochs), desc="Training", leave=True):
+        total_loss = 0.0
+        for X_batch, y_batch in train_loader:
+            X_batch, y_batch = X_batch.to(device), y_batch.float().to(device)
+
+            optimizer.zero_grad()
+            logits = model(X_batch)
+            loss = criterion(logits, y_batch)
+            loss.backward()
+            optimizer.step()
+
+            total_loss += loss.item()
+
+        avg_loss = total_loss / len(train_loader)
+        tqdm.write(f"  Epoch {epoch + 1}/{num_epochs} | Loss: {avg_loss:.4f}")
+    fit_times.append(perf_counter() - start_fit)
+
+    model.eval()
+    with torch.no_grad():
+        logits = model(X_tensor)
+        y_score = torch.sigmoid(logits).cpu().numpy().flatten()
+
+    y_pred = _labels_from_score(y_score, 0.5)
+    y_probs = _positive_class_probabilities(y_score)
+
+    metrics = evaluate_classification(
+        y_true=y,
+        y_pred=y_pred,
+        y_probs=y_probs,
+        model_name=model_name,
+        enable_plot=enable_plot
+    )
+
+    final_metrics = aggregate_classification_cv_metrics(
+        accuracy=metrics.accuracy,
+        precision=metrics.precision,
+        recall=metrics.recall,
+        f1_score_value=metrics.f1_score,
+        roc_auc=metrics.roc_auc if metrics.roc_auc is not None else float("nan"),
+        training_time=float(np.nansum(fit_times)),
+        name=model_name,
+        y_true=y,
+        y_pred=y_pred,
+        y_probs=y_probs
+    )
+
+    p.plot_classification_results(final_metrics, model_name="Fine-tuned model")
+
+    return final_metrics
+
+
+
 @torch.no_grad()
 def predict_with_ensemble(ensemble, X, device, threshold=0.5, batch_size=128):
     all_probs = []
